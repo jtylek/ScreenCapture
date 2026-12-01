@@ -144,29 +144,34 @@ class ScreenCapture(QObject):
 
     def capture_fullscreen(self, delay_ms: int = 0):
         self._hide_own_windows()
-        QTimer.singleShot(max(delay_ms, 250), lambda: self._on_captured(grab_current_screen()))
+        QTimer.singleShot(max(delay_ms, 250), lambda: self._on_captured(grab_current_screen(), fullscreen=True))
 
     def _on_cancelled(self):
         self._overlay = None
         self._restore_own_windows()
 
-    def _on_captured(self, image: QImage):
+    def _on_captured(self, image: QImage, fullscreen: bool = False):
         self._overlay = None
         self._restore_own_windows()
+        fullscreen = fullscreen or any(
+            image.width() == round(s.geometry().width() * s.devicePixelRatio())
+            and image.height() == round(s.geometry().height() * s.devicePixelRatio())
+            for s in QGuiApplication.screens()
+        )
         if prefs.get(prefs.AUTO_CLIPBOARD):
             QGuiApplication.clipboard().setImage(image)  # ready to paste straight away
         if prefs.get(prefs.AUTO_SAVE):
-            self.open_editor(self.library.add(image))
+            self.open_editor(self.library.add(image), fullscreen=fullscreen)
         else:  # not in the library until the user saves it from the editor
-            self._show_editor(EditorWindow(image, self.library, None))
+            self._show_editor(EditorWindow(image, self.library, None, fullscreen=fullscreen))
 
     # editor ---------------------------------------------------------------------------------
 
-    def open_editor(self, path: Path):
+    def open_editor(self, path: Path, fullscreen: bool = False):
         path = Path(path)
         w = next((e for e in self.editors if e.path == path), None)
         if w is None:
-            w = EditorWindow(QImage(str(path)), self.library, path)
+            w = EditorWindow(QImage(str(path)), self.library, path, fullscreen=fullscreen)
         self._show_editor(w)
 
     def _show_editor(self, w: EditorWindow):

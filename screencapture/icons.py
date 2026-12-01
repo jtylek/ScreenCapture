@@ -21,6 +21,11 @@ def _select(p, fg, bg):
     p.drawPolygon(_poly(5, 3, 5, 19, 9.5, 14.5, 12.5, 21, 15, 19.8, 12, 13.5, 18, 13.5))
 
 
+def _region(p, fg, bg):
+    p.setPen(QPen(fg, 1.6, Qt.DashLine))
+    p.drawRect(QRectF(4, 4, 16, 16))
+
+
 def _rect(p, fg, bg):
     p.drawRoundedRect(QRectF(4, 6, 16, 12), 1.5, 1.5)
 
@@ -288,7 +293,7 @@ def _moon(p, fg, bg):
 
 
 _DRAW = {
-    "select": _select, "rect": _rect, "ellipse": _ellipse, "arrow": _arrow, "line": _linetool,
+    "select": _select, "region": _region, "rect": _rect, "ellipse": _ellipse, "arrow": _arrow, "line": _linetool,
     "text": _text, "highlight": _highlight, "pixelate": _pixelate, "step": _step,
     "crop": _crop, "cutv": _cutv, "cuth": _cuth, "apply": _apply, "undo": _undo, "redo": _redo,
     "copy": _copy, "save": _save, "saveas": _saveas, "capture": _capture, "screen": _screen,

@@ -97,6 +97,7 @@ Pick a tool, then drag on the image (Text and Step: click).
 | Tool | What it does |
 |---|---|
 | **Select** | Click an item to select it, drag it to move it. Drag on empty space to select several |
+| **Select image region** | Drag a rectangle, then drag it to move pixels or Ctrl+drag to copy them |
 | **Rectangle** / **Ellipse** | Outline shapes |
 | **Arrow** / **Line** | Drag from the start to the end. The arrow head is at the end |
 | **Text** | Click where the text should go and type. Click elsewhere or press Esc to finish. Double-click a text with the Select tool to edit it |
@@ -117,6 +118,9 @@ Style controls (second row), applied to what you draw next:
 - Remove them with the **Delete** key, the **trash** button, or right-click → **Delete**. Right-click also offers
   **Select all** and **Delete all annotations**.
 - **Undo** (Ctrl+Z) and **Redo** (Ctrl+Y or Ctrl+Shift+Z) cover everything: drawing, moving, deleting, text styling, crop and cut.
+- **Select image region** selects pixels and annotations together. Drag the selection to move it (the old area becomes
+  white), Ctrl+drag to duplicate it, or Ctrl+C to copy just the selection to the clipboard. Esc clears the selection.
+  Moving or duplicating flattens the image and annotations; Undo restores the original editable annotations.
 
 ### Crop and cut out
 
@@ -146,7 +150,8 @@ Style controls (second row), applied to what you draw next:
   **1:1** (real pixels).
 - **Ctrl + mouse wheel** zooms around the mouse. **Ctrl+`+`** / **Ctrl+`-`** step the zoom, **Ctrl+0** fits the image,
   **Ctrl+1** shows 100%. The range is 5%–1600%.
-- A big capture opens fitted to the window and stays fitted when you resize it, until you zoom by hand.
+- Captures open at 1:1, with the window sized for the image and tools where screen space permits. Full-screen captures
+  open maximized and fitted to the window. Oversized images can be panned or fitted using the zoom controls.
 - When zoomed in, **pan** by holding **Space** and dragging, or with the **middle mouse button**.
 
 ### Saving
