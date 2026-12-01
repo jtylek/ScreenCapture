@@ -67,3 +67,23 @@ def test_region_clipped_to_image_and_escape_does_not_change_image(tmp_path):
     assert ed.image() == original
     QTest.keyClick(ed.canvas.viewport(), Qt.Key_Escape)
     assert ed.canvas._region is None and ed.image() == original
+
+
+def test_region_is_red_with_handles_and_menu_cuts_copies_pastes(tmp_path):
+    ed = _editor(tmp_path)
+    _drag(ed.canvas, (10, 10), (50, 50))
+    assert ed.canvas._region.pen().color().red() > 200 and ed.canvas._region.pen().color().green() < 80
+    menu = ed.canvas.region_menu()
+    names = [a.text() for a in menu.actions() if a.text()]
+    assert names[:3] == ["Cut", "Copy", "Paste here"]
+    original = ed.image()
+    next(a for a in menu.actions() if a.text() == "Cut").trigger()
+    assert ed.image().pixelColor(20, 20) == QColor("white")
+    assert QGuiApplication.clipboard().image().width() == 40
+    ed.canvas._region.setRect(QRectF(80, 60, 40, 40))
+    next(a for a in ed.canvas.region_menu().actions() if a.text() == "Paste here").trigger()
+    assert ed.image().pixelColor(90, 70) == original.pixelColor(20, 20)
+    assert ed.canvas._region.rect() == QRectF(80, 60, 40, 40)
+    ed.stack.undo()
+    ed.stack.undo()
+    assert ed.image() == original

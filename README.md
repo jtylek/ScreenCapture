@@ -119,7 +119,8 @@ Style controls (second row), applied to what you draw next:
   **Select all** and **Delete all annotations**.
 - **Undo** (Ctrl+Z) and **Redo** (Ctrl+Y or Ctrl+Shift+Z) cover everything: drawing, moving, deleting, text styling, crop and cut.
 - **Select image region** selects pixels and annotations together. Drag the selection to move it (the old area becomes
-  white), Ctrl+drag to duplicate it, or Ctrl+C to copy just the selection to the clipboard. Esc clears the selection.
+  white), Ctrl+drag to duplicate it, or Ctrl+C to copy just the selection to the clipboard.
+  The selection is red with square handles. Right-click it for **Cut**, **Copy** and **Paste here** (Ctrl+X / C / V).
   Moving or duplicating flattens the image and annotations; Undo restores the original editable annotations.
 
 ### Crop and cut out

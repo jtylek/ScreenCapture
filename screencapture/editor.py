@@ -53,7 +53,7 @@ from .resize_dialogs import CanvasSizeDialog, ResizeImageDialog
 # key, tooltip, status-bar hint
 TOOLS = [
     ("select", "Select", "Click an item to select it (Ctrl+click adds), drag on empty space to select several. Delete removes, right-click for more."),
-    ("region", "Select image region", "Drag a region, then drag it to move; Ctrl+drag copies it, Ctrl+C copies it to the clipboard."),
+    ("region", "Select image region", "Drag a region, then drag it to move; Ctrl+drag copies it. Right-click it for Cut / Copy / Paste."),
     ("rect", "Rectangle", "Drag to draw a rectangle."),
     ("ellipse", "Ellipse", "Drag to draw an ellipse."),
     ("arrow", "Arrow", "Drag from the tail to the point."),
@@ -87,12 +87,35 @@ class CanvasScene(QGraphicsScene):
 
 
 class RegionOutline(QGraphicsRectItem):
+    """Red tinted selection with square handles (distinct from the crop tool's plain dimmed frame)."""
+
+    RED = QColor(225, 45, 45)
+    HANDLE = 5  # half-size in screen pixels
+
     def __init__(self):
         super().__init__()
-        pen = QPen(QColor("black"), 1, Qt.DashLine)
+        pen = QPen(self.RED, 2)
         pen.setCosmetic(True)
         self.setPen(pen)
+        self.setBrush(QColor(225, 45, 45, 45))
         self.setZValue(10001)
+
+    def boundingRect(self):
+        m = 12  # room for handles at any zoom
+        return super().boundingRect().adjusted(-m, -m, m, m)
+
+    def paint(self, painter, option, widget=None):
+        super().paint(painter, option, widget)
+        scale = option.levelOfDetailFromTransform(painter.worldTransform()) or 1.0
+        h = self.HANDLE / scale
+        r = self.rect()
+        painter.setPen(QPen(Qt.white, 1.5 / scale))
+        painter.setBrush(self.RED)
+        xs, ys = (r.left(), r.center().x(), r.right()), (r.top(), r.center().y(), r.bottom())
+        for i, x in enumerate(xs):
+            for j, y in enumerate(ys):
+                if (i, j) != (1, 1):
+                    painter.drawRect(QRectF(x - h, y - h, 2 * h, 2 * h))
 
 
 # -- undo commands ---------------------------------------------------------------------------
@@ -145,18 +168,11 @@ class MoveCommand(QUndoCommand):
 class MoveRegionCommand(QUndoCommand):
     """Flatten the visible image for the pixel operation; undo restores editable annotations."""
 
-    def __init__(self, scene, image, source, destination, copy):
-        super().__init__("Copy region" if copy else "Move region")
+    def __init__(self, scene, name, result):
+        super().__init__(name)
         self.scene = scene
         self.old_pixmap = scene.base_item.pixmap()
         self.annotations = scene.annotations()
-        result = image.copy()
-        part = image.copy(source)
-        painter = QPainter(result)
-        if not copy:
-            painter.fillRect(source, Qt.white)
-        painter.drawImage(destination, part)
-        painter.end()
         self.new_pixmap = QPixmap.fromImage(result)
 
     def redo(self):
@@ -443,6 +459,8 @@ class Canvas(QGraphicsView):
         return m
 
     def contextMenuEvent(self, e):
+        if self.tool == "region" and self._region and self._region.rect().contains(self.mapToScene(e.pos())):
+            return self.region_menu().exec(e.globalPos())
         if self._item is None and not self._crop_drag:
             self.context_menu(e.pos()).exec(e.globalPos())
 
@@ -476,6 +494,43 @@ class Canvas(QGraphicsView):
         if self._region:
             self.scene().removeItem(self._region)
             self._region = None
+
+    def _edit_region(self, source, destination=None, copy=True, pasted=None):
+        """Flatten the image and move / copy / cut the region, or paste an image at `destination`."""
+        image = self.render_image()
+        result = image.copy()
+        part = pasted if pasted is not None else image.copy(source)
+        painter = QPainter(result)
+        if not copy:
+            painter.fillRect(source, Qt.white)
+        if destination is not None:
+            painter.drawImage(destination, part)
+        painter.end()
+        name = "Paste" if pasted is not None else "Cut region" if destination is None else "Copy region" if copy else "Move region"
+        self.stack.push(MoveRegionCommand(self.scene(), name, result))
+
+    def region_menu(self) -> QMenu:
+        m = QMenu(self)
+        rect = self._region.rect().toAlignedRect()
+        m.addAction("Cut", lambda: (self.copy_region(), self._edit_region(rect, None, copy=False))).setShortcut(QKeySequence.Cut)
+        m.addAction("Copy", self.copy_region).setShortcut(QKeySequence.Copy)
+        paste = m.addAction("Paste here", self.paste_region)
+        paste.setShortcut(QKeySequence.Paste)
+        paste.setEnabled(not QGuiApplication.clipboard().image().isNull())
+        m.addSeparator()
+        m.addAction("Deselect", self.discard_region)
+        return m
+
+    def copy_region(self):
+        QGuiApplication.clipboard().setImage(self.render_image().copy(self._region.rect().toAlignedRect()))
+
+    def paste_region(self):
+        img = QGuiApplication.clipboard().image()
+        if img.isNull() or not self._region:
+            return
+        top_left = self._region.rect().toAlignedRect().topLeft()
+        self._edit_region(None, top_left, pasted=img)
+        self._region.setRect(QRectF(top_left.x(), top_left.y(), img.width(), img.height()).intersected(self.scene().sceneRect()))
 
     def _region_update(self, p):
         mode, start, original, copy = self._region_drag
@@ -735,7 +790,7 @@ class Canvas(QGraphicsView):
             else:
                 source = original.toAlignedRect()
                 if r.topLeft() != source.topLeft():
-                    self.stack.push(MoveRegionCommand(self.scene(), self.render_image(), source, r.topLeft(), copy))
+                    self._edit_region(source, r.topLeft(), copy)
                 self._region.setRect(QRectF(r))
             return
         if self._crop_drag:
@@ -771,9 +826,14 @@ class Canvas(QGraphicsView):
             self._space = True
             self.viewport().setCursor(Qt.OpenHandCursor)
             return
-        if self.tool == "region" and self._region and e.matches(QKeySequence.Copy):
-            QGuiApplication.clipboard().setImage(self.render_image().copy(self._region.rect().toAlignedRect()))
-            return
+        if self.tool == "region" and self._region:
+            if e.matches(QKeySequence.Copy):
+                return self.copy_region()
+            if e.matches(QKeySequence.Cut):
+                self.copy_region()
+                return self._edit_region(self._region.rect().toAlignedRect(), None, copy=False)
+            if e.matches(QKeySequence.Paste):
+                return self.paste_region()
         if e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
             return self.delete_selected()
         if e.matches(QKeySequence.SelectAll):
