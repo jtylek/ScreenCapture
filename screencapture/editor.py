@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFontComboBox,
     QGraphicsPixmapItem,
+    QGraphicsRectItem,
     QGraphicsScene,
     QGraphicsView,
     QLabel,
@@ -52,6 +53,7 @@ from .resize_dialogs import CanvasSizeDialog, ResizeImageDialog
 # key, tooltip, status-bar hint
 TOOLS = [
     ("select", "Select", "Click an item to select it (Ctrl+click adds), drag on empty space to select several. Delete removes, right-click for more."),
+    ("region", "Select image region", "Drag a region, then drag it to move; Ctrl+drag copies it, Ctrl+C copies it to the clipboard."),
     ("rect", "Rectangle", "Drag to draw a rectangle."),
     ("ellipse", "Ellipse", "Drag to draw an ellipse."),
     ("arrow", "Arrow", "Drag from the tail to the point."),
@@ -81,7 +83,16 @@ class CanvasScene(QGraphicsScene):
         self.setSceneRect(QRectF(pm.rect()))
 
     def annotations(self):
-        return [i for i in self.items() if i is not self.base_item and i.parentItem() is None and not isinstance(i, CropItem)]
+        return [i for i in self.items() if i is not self.base_item and i.parentItem() is None and not isinstance(i, (CropItem, RegionOutline))]
+
+
+class RegionOutline(QGraphicsRectItem):
+    def __init__(self):
+        super().__init__()
+        pen = QPen(QColor("black"), 1, Qt.DashLine)
+        pen.setCosmetic(True)
+        self.setPen(pen)
+        self.setZValue(10001)
 
 
 # -- undo commands ---------------------------------------------------------------------------
@@ -129,6 +140,34 @@ class MoveCommand(QUndoCommand):
     def undo(self):
         for item, old, _new in self.moves:
             item.setPos(old)
+
+
+class MoveRegionCommand(QUndoCommand):
+    """Flatten the visible image for the pixel operation; undo restores editable annotations."""
+
+    def __init__(self, scene, image, source, destination, copy):
+        super().__init__("Copy region" if copy else "Move region")
+        self.scene = scene
+        self.old_pixmap = scene.base_item.pixmap()
+        self.annotations = scene.annotations()
+        result = image.copy()
+        part = image.copy(source)
+        painter = QPainter(result)
+        if not copy:
+            painter.fillRect(source, Qt.white)
+        painter.drawImage(destination, part)
+        painter.end()
+        self.new_pixmap = QPixmap.fromImage(result)
+
+    def redo(self):
+        for item in self.annotations:
+            self.scene.removeItem(item)
+        self.scene.set_base(self.new_pixmap)
+
+    def undo(self):
+        self.scene.set_base(self.old_pixmap)
+        for item in self.annotations:
+            self.scene.addItem(item)
 
 
 class CropCommand(QUndoCommand):
@@ -299,6 +338,8 @@ class Canvas(QGraphicsView):
         self._start = QPointF()
         self._crop: CropItem | None = None
         self._crop_drag = None
+        self._region = None
+        self._region_drag = None
         self._moving = None
         self.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         self.setBackgroundBrush(QColor(45, 45, 48))
@@ -311,6 +352,7 @@ class Canvas(QGraphicsView):
     def set_tool(self, tool: str):
         self.tool = tool
         self.discard_crop()
+        self.discard_region()
         self.viewport().setCursor(self._tool_cursor())
         self.setDragMode(QGraphicsView.RubberBandDrag if tool == "select" else QGraphicsView.NoDrag)
 
@@ -330,6 +372,8 @@ class Canvas(QGraphicsView):
         pct = min(max(pct, self.MIN_ZOOM), self.MAX_ZOOM)
         if manual:
             self.fit_mode = False
+            self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         anchor = QGraphicsView.AnchorUnderMouse if at_mouse else QGraphicsView.AnchorViewCenter
         self.setTransformationAnchor(anchor)
         f = (pct / 100 / self._dpr()) / self.transform().m11()
@@ -346,13 +390,17 @@ class Canvas(QGraphicsView):
     def zoom_fit(self):
         """Whole image in view; stays that way when the window is resized."""
         self.fit_mode = True
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.fitInView(self.scene().sceneRect(), Qt.KeepAspectRatio)
+        self.centerOn(self.scene().sceneRect().center())
         self.zoomChanged.emit(self.zoom_percent())
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
         if self.fit_mode:
             self.fitInView(self.scene().sceneRect(), Qt.KeepAspectRatio)
+            self.centerOn(self.scene().sceneRect().center())
             self.zoomChanged.emit(self.zoom_percent())
 
     def editing_text(self) -> bool:
@@ -407,6 +455,8 @@ class Canvas(QGraphicsView):
         sc.clearSelection()
         if self._crop:
             self._crop.hide()
+        if self._region:
+            self._region.hide()
         img = QImage(sc.sceneRect().size().toSize(), QImage.Format_RGB32)
         img.fill(Qt.white)
         p = QPainter(img)
@@ -415,7 +465,28 @@ class Canvas(QGraphicsView):
         p.end()
         if self._crop:
             self._crop.show()
+        if self._region:
+            self._region.show()
         return img
+
+    # image region --------------------------------------------------------------------------
+
+    def discard_region(self):
+        self._region_drag = None
+        if self._region:
+            self.scene().removeItem(self._region)
+            self._region = None
+
+    def _region_update(self, p):
+        mode, start, original, copy = self._region_drag
+        bounds = self.scene().sceneRect()
+        if mode == "new":
+            r = QRectF(start, p).normalized().intersected(bounds)
+        else:
+            r = original.translated(round(p.x() - start.x()), round(p.y() - start.y()))
+            r.moveLeft(min(max(r.left(), bounds.left()), bounds.right() - r.width()))
+            r.moveTop(min(max(r.top(), bounds.top()), bounds.bottom() - r.height()))
+        self._region.setRect(r)
 
     # crop ----------------------------------------------------------------------------------
 
@@ -595,6 +666,18 @@ class Canvas(QGraphicsView):
             self._moving = {i: i.pos() for i in self.scene().selectedItems()}
             return
         self.scene().setFocusItem(None)
+        if self.tool == "region":
+            bounds = self.scene().sceneRect()
+            if not bounds.contains(p):
+                return
+            if self._region and self._region.rect().contains(p):
+                self._region_drag = ("move", p, self._region.rect(), bool(e.modifiers() & Qt.ControlModifier))
+            else:
+                self.discard_region()
+                self._region = RegionOutline()
+                self.scene().addItem(self._region)
+                self._region_drag = ("new", p, QRectF(), False)
+            return
         if self.tool in ("crop", "cutv", "cuth"):
             hit = self._crop_hit(p) if self._crop else None
             if hit is None:
@@ -627,6 +710,8 @@ class Canvas(QGraphicsView):
             self.verticalScrollBar().setValue(v0 - d.y())
             return
         p = self.mapToScene(e.position().toPoint())
+        if self._region_drag:
+            return self._region_update(p)
         if self._crop_drag:
             return self._crop_update(p)
         if self._item is not None:
@@ -637,6 +722,21 @@ class Canvas(QGraphicsView):
         if self._pan:
             self._pan = None
             self.viewport().setCursor(Qt.OpenHandCursor if self._space else self._tool_cursor())
+            return
+        if self._region_drag:
+            self._region_update(self.mapToScene(e.position().toPoint()))
+            mode, _start, original, copy = self._region_drag
+            self._region_drag = None
+            r = self._region.rect().toAlignedRect().intersected(self.scene().sceneRect().toRect())
+            if r.isEmpty():
+                self.discard_region()
+            elif mode == "new":
+                self._region.setRect(QRectF(r))
+            else:
+                source = original.toAlignedRect()
+                if r.topLeft() != source.topLeft():
+                    self.stack.push(MoveRegionCommand(self.scene(), self.render_image(), source, r.topLeft(), copy))
+                self._region.setRect(QRectF(r))
             return
         if self._crop_drag:
             self._crop_drag = None
@@ -671,6 +771,9 @@ class Canvas(QGraphicsView):
             self._space = True
             self.viewport().setCursor(Qt.OpenHandCursor)
             return
+        if self.tool == "region" and self._region and e.matches(QKeySequence.Copy):
+            QGuiApplication.clipboard().setImage(self.render_image().copy(self._region.rect().toAlignedRect()))
+            return
         if e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
             return self.delete_selected()
         if e.matches(QKeySequence.SelectAll):
@@ -679,6 +782,7 @@ class Canvas(QGraphicsView):
             return self.apply_crop()
         if e.key() == Qt.Key_Escape:
             self.discard_crop()
+            self.discard_region()
             self.scene().clearSelection()
             return
         super().keyPressEvent(e)
@@ -716,7 +820,7 @@ class EditorWindow(QMainWindow):
     closed = Signal(object)
     libraryRequested = Signal()
 
-    def __init__(self, image: QImage, library: Library, path: Path | None = None):
+    def __init__(self, image: QImage, library: Library, path: Path | None = None, fullscreen: bool = False):
         super().__init__()
         self.library, self.path = library, path
         self.stack = QUndoStack(self)
@@ -728,13 +832,20 @@ class EditorWindow(QMainWindow):
         self.size_label = QLabel()
         self.statusBar().addPermanentWidget(self.size_label)
         self.scene.sceneRectChanged.connect(self._update_size)
+        self.scene.sceneRectChanged.connect(lambda *_: self.canvas.discard_region())
         self.scene.sceneRectChanged.connect(lambda *_: QTimer.singleShot(0, self._fit))
         self.stack.cleanChanged.connect(lambda _: self._update_title())
         self._update_size()
         self._update_title()
         dpr = winutil.target_screen().devicePixelRatio()  # image pixels -> screen units
-        winutil.size_and_place(self, max(int(image.width() / dpr) + 40, 900), max(int(image.height() / dpr) + 150, 560))
-        QTimer.singleShot(0, self._fit)
+        toolbar_width = max(tb.sizeHint().width() for tb in self.findChildren(QToolBar))
+        chrome_height = sum(tb.sizeHint().height() for tb in self.findChildren(QToolBar)) + self.statusBar().sizeHint().height()
+        winutil.size_and_place(self, max(int(image.width() / dpr) + 40, toolbar_width + 20),
+                               max(int(image.height() / dpr) + chrome_height + 40, 320))
+        self._initial_fullscreen = fullscreen
+        self._initial_view = True
+        if fullscreen:
+            self.setWindowState(self.windowState() | Qt.WindowMaximized)
 
     def _build_toolbar(self):
         n = icons.toolbar_pixels()
@@ -946,8 +1057,7 @@ class EditorWindow(QMainWindow):
         if r.width() > vp.width() or r.height() > vp.height():
             self.canvas.zoom_fit()  # too big for the window: show it all (and keep doing so on resize)
         else:
-            self.canvas.set_zoom_percent(100, manual=False)  # small image: real size
-            self.canvas.fit_mode = False
+            self.canvas.zoom_actual()  # small image: real size
 
     def _update_size(self, *_):
         try:
@@ -966,7 +1076,20 @@ class EditorWindow(QMainWindow):
 
     def showEvent(self, e):
         super().showEvent(e)
-        winutil.schedule_ensure_on_screen(self)
+        if self._initial_view:
+            self._initial_view = False
+            QTimer.singleShot(0, self._initial_zoom)
+        if not self.isMaximized():
+            winutil.schedule_ensure_on_screen(self)
+
+    def _initial_zoom(self):
+        try:
+            if self._initial_fullscreen:
+                self.canvas.zoom_fit()
+            else:
+                self.canvas.zoom_actual()
+        except RuntimeError:
+            pass
 
     def closeEvent(self, e):
         if not self.stack.isClean():

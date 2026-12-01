@@ -42,3 +42,12 @@ def test_auto_save_and_no_clipboard(tmp_path):
     assert QGuiApplication.clipboard().image().isNull()
     assert app.editors[0].path is not None and app.editors[0].path.exists()
     app.editors[0].close()
+
+
+def test_fullscreen_capture_is_maximized_with_auto_save(tmp_path):
+    prefs.set_(prefs.AUTO_SAVE, True)
+    app = _app(tmp_path)
+    app._on_captured(_image(), fullscreen=True)
+    QApplication.processEvents()
+    assert app.editors[0].isMaximized() and app.editors[0].canvas.fit_mode
+    app.editors[0].close()

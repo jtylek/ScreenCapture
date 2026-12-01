@@ -88,6 +88,30 @@ def test_hundred_percent_means_real_pixels_on_a_scaled_display(qapp, tmp_path, m
     assert ed.canvas.zoom_percent() == pytest.approx(100)
 
 
+def test_initial_zoom_and_small_image_toolbar_width(qapp, tmp_path, monkeypatch):
+    ed = _editor(tmp_path, 2000, 1200)
+    assert ed.canvas.zoom_percent() == pytest.approx(100)
+    assert not ed.canvas.fit_mode
+    ed = _editor(tmp_path, 10, 10)
+    available = ed.screen().availableGeometry().width()
+    needed = max(tb.sizeHint().width() for tb in ed.findChildren(QToolBar))
+    assert ed.width() >= min(needed, int(available * 0.9))
+    assert ed.canvas.zoom_percent() == pytest.approx(100)
+
+
+def test_fullscreen_opens_maximized_and_fitted(qapp, tmp_path):
+    img = QImage(2000, 1200, QImage.Format_RGB32)
+    img.fill(QColor("blue"))
+    ed = EditorWindow(img, Library(tmp_path), fullscreen=True)
+    ed.show()
+    QApplication.processEvents()
+    QApplication.processEvents()
+    assert ed.isMaximized() and ed.canvas.fit_mode
+    assert ed.canvas.mapToScene(ed.canvas.viewport().rect()).boundingRect().contains(
+        ed.scene.sceneRect().adjusted(1, 1, -1, -1)
+    )
+
+
 def test_pan_with_middle_button_and_space(qapp, tmp_path):
     ed = _editor(tmp_path, 1600, 1000)
     c = ed.canvas
